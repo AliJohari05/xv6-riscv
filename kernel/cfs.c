@@ -40,3 +40,19 @@ do_setnice(int pid, int nice)
   }
   return -1;
 }
+
+// Sum of the weights of all RUNNABLE and RUNNING processes.
+int
+cfs_total_weight(void)
+{
+  struct proc *q;
+  int sum = 0;
+
+  for (q = proc; q < &proc[NPROC]; q++) {
+    acquire(&q->lock);
+    if (q->state == RUNNABLE || q->state == RUNNING)
+      sum += q->weight;
+    release(&q->lock);
+  }
+  return sum;
+}
