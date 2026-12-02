@@ -95,3 +95,20 @@ pick_cfs(void)
   release(&p->lock);
   return 0;
 }
+// Called from sched_timer() with p->lock held, once per timer tick.
+// Charges one tick to vruntime and tells whether the time slice is over.
+//   vruntime += dt * 1024 / w            (scaled by VRT_SCALE)
+//   slice     = max(MIN_GRAN, L * w / total_weight)
+int
+cfs_should_yield(struct proc *p, int total)
+{
+  int slice;
+
+  if (total < p->weight)
+    total = p->weight;
+  p->vruntime += (uint64)NICE_0_WEIGHT * VRT_SCALE / p->weight;
+  slice = CFS_LATENCY * p->weight / total;
+  if (slice < CFS_MIN_GRAN)
+    slice = CFS_MIN_GRAN;
+  return p->quantum_ticks >= slice;
+}
