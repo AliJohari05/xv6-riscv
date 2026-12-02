@@ -5,47 +5,38 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+
 extern struct proc proc[];
-// پیاده‌سازی تابع زمان‌بند CFS
-void
-cfs_scheduler(void)
+
+// Global lower bound of vruntime (like Linux' min_vruntime).
+// Updated by pick_cfs(), used by set_runnable() in proc.c.
+uint64 cfs_min_vruntime = 0;
+
+// Weights for nice -20 .. 19 (index = nice + 20).
+static const int prio_to_weight[40] = {
+  88761, 71755, 56483, 46273, 36291, 29154, 23254, 18705, 14949, 11916,
+   9548,  7620,  6100,  4904,  3906,  3121,  2501,  1991,  1586,  1277,
+   1024,   820,   655,   526,   423,   335,   272,   215,   172,   137,
+    110,    87,    70,    56,    45,    36,    29,    23,    18,    15,
+};
+
+// Set the nice value (and weight) of process pid.
+int
+do_setnice(int pid, int nice)
 {
   struct proc *p;
-  struct cpu *c = mycpu();
 
-  c->proc = 0;
-  for(;;){
-    // فعال‌سازی وقفه برای جلوگیری از قفل شدن سیستم
-    intr_on();
-
-    struct proc *selected = 0;
-    uint64 min_vruntime = (uint64)-1; // مقدار اولیه بسیار بزرگ
-
-    // جستجوی فرآیند RUNNABLE با کمترین vruntime (عادلانه‌ترین انتخاب)
-    for(p = proc; p < &proc[NPROC]; p++) {
-      acquire(&p->lock);
-      if(p->state == RUNNABLE) {
-        if(selected == 0 || p->vruntime < min_vruntime) {
-          if(selected)
-            release(&selected->lock);
-          selected = p;
-          min_vruntime = p->vruntime;
-          continue; // حفظ قفل فرآیند انتخاب شده
-        }
-      }
+  if (nice < -20 || nice > 19)
+    return -1;
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->pid == pid && p->state != UNUSED) {
+      p->nice = nice;
+      p->weight = prio_to_weight[nice + 20];
       release(&p->lock);
+      return 0;
     }
-
-    // اگر فرآیندی پیدا شد، آن را اجرا می‌کنیم
-    if(selected) {
-      selected->state = RUNNING;
-      c->proc = selected;
-      
-      swtch(&c->context, &selected->context);
-
-      // پس از بازگشت از اجرا
-      c->proc = 0;
-      release(&selected->lock);
-    }
+    release(&p->lock);
   }
+  return -1;
 }

@@ -183,7 +183,16 @@ void            virtio_disk_init(void);
 void            virtio_disk_rw(struct buf *, int);
 void            virtio_disk_intr(void);
 // cfs.c
-void cfs_scheduler(void);
-void mlfq_scheduler(void);
+void            sched_timer(void);
+void            mlfq_init(void);
+int             do_setburst(int, int, int);
+int             mlfq_should_yield(struct proc*);
+struct proc*    pick_mlfq(void);
+void            aging_tick(void);
+int             do_setnice(int, int);
+int             cfs_total_weight(void);
+int             cfs_should_yield(struct proc*, int);
+struct proc*    pick_cfs(void);
+extern uint64   cfs_min_vruntime;
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x) / sizeof((x)[0]))
