@@ -83,7 +83,7 @@ usertrap(void)
 
   // give up the CPU if this is a timer interrupt.
   if (which_dev == 2)
-    yield();
+    sched_timer();
 
   prepare_return();
 
@@ -154,8 +154,8 @@ kerneltrap()
   }
 
   // give up the CPU if this is a timer interrupt.
-  if (which_dev == 2 && myproc() != 0)
-    yield();
+  if (which_dev == 2)
+    sched_timer();
 
   // the yield() may have caused some traps to occur,
   // so restore trap registers for use by kernelvec.S's sepc instruction.
@@ -171,26 +171,9 @@ clockintr()
     ticks++;
     wakeup(&ticks);
     release(&tickslock);
-  }
-
-  // به‌روزرسانی متریک‌های زمان‌بند برای تمامی فرآیندهای فعال سیستم
-  struct proc *p;
-  for (p = proc; p < &proc[NPROC]; p++) {
-    acquire(&p->lock);
-    if (p->state == RUNNING) {
-      p->quantum_ticks++; // افزایش تیک‌های مصرف‌شده از کوانتوم جاری
-      
-      // محاسبه vruntime برای زمان‌بند CFS
-      #ifdef SCHEDULER_CFS
-      if (p->weight > 0)
-        p->vruntime += (1000 * NICE_0_WEIGHT) / p->weight;
-      else
-        p->vruntime += 1000;
-      #endif
-    } else if (p->state == RUNNABLE) {
-      p->wait_ticks++;    // افزایش تیک‌های انتظار برای مکانیزم Aging در MLFQ
-    }
-    release(&p->lock);
+#if defined(SCHEDULER_MLFQ)
+    aging_tick();     // once per real tick, after releasing tickslock
+#endif
   }
 
   // ask for the next timer interrupt. this also clears

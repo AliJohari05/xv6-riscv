@@ -15,8 +15,6 @@ struct proc *initproc;
 
 int nextpid = 1;
 struct spinlock pid_lock;
-extern void cfs_scheduler(void);
-extern void mlfq_scheduler(void);
 extern void forkret(void);
 static void freeproc(struct proc *p);
 
@@ -45,14 +43,19 @@ proc_mapstacks(pagetable_t kpgtbl)
   }
 }
 
-// تنظیم فرآیند به حالت RUNNABLE و به‌روزرسانی زمان ورود به صف
-void
+// Mark p RUNNABLE. Caller must hold p->lock.
+// Records the arrival time in the queue (FCFS) and restarts the aging counter.
+static void
 set_runnable(struct proc *p)
 {
-  acquire(&p->lock);
   p->state = RUNNABLE;
-  p->queue_enter = ticks; // ثبت زمان دقیق ورود به صف با استفاده از متغیر سراسری ticks
-  release(&p->lock);
+  p->queue_enter = ticks;
+  p->wait_ticks = 0;
+#if defined(SCHEDULER_CFS)
+  // a new or woken process must not start with a tiny vruntime
+  if (p->vruntime < cfs_min_vruntime)
+    p->vruntime = cfs_min_vruntime;
+#endif
 }
 
 // initialize the proc table.
@@ -63,6 +66,7 @@ procinit(void)
 
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
+  mlfq_init();
   for (p = proc; p < &proc[NPROC]; p++) {
     initlock(&p->lock, "proc");
     p->state = UNUSED;
@@ -158,16 +162,16 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
-  // مقداردهی اولیه فیلدهای زمان‌بند MLFQ و CFS
-  p->queue = 1;              // شروع از بالاترین صف در MLFQ
-  p->queue_enter = ticks;    // ثبت زمان ورود به صف با استفاده از متغیر ticks
-  p->wait_ticks = 0;         // صفر کردن تیک‌های انتظار
-  p->burst = DEFAULT_BURST;  // برست پیش‌فرض
+  // scheduler fields (MLFQ and CFS)
+  p->queue = 3;              // new processes start in queue 3 (FCFS)
+  p->queue_enter = ticks;    // arrival time in the queue
+  p->wait_ticks = 0;         // aging counter
+  p->burst = DEFAULT_BURST;  // SJF time burst
   p->confidence = DEFAULT_CONF;
-  p->quantum_ticks = 0;      // صفر کردن مصرف کوانتوم
-  p->nice = 0;               // مقدار پیش‌فرض nice برای CFS
-  p->weight = NICE_0_WEIGHT; // وزن متناظر با nice=0
-  p->vruntime = 0;           // شروع vruntime از صفر
+  p->quantum_ticks = 0;      // ticks used in the current quantum/slice
+  p->nice = 0;               // default nice for CFS
+  p->weight = NICE_0_WEIGHT; // weight of nice = 0
+  p->vruntime = 0;           // virtual runtime
 
   return p;
 }
@@ -248,7 +252,8 @@ userinit(void)
 
   p->cwd = namei("/");
 
-  p->state = RUNNABLE;
+  p->queue = 1;              // init starts in queue 1
+  set_runnable(p);
 
   release(&p->lock);
 }
@@ -297,6 +302,7 @@ kfork(void)
     return -1;
   }
   np->sz = p->sz;
+  np->queue = (p->pid == 1) ? 1 : 3;   // child of init (the shell) -> queue 1
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
@@ -321,7 +327,7 @@ kfork(void)
   release(&wait_lock);
 
   acquire(&np->lock);
-  np->state = RUNNABLE;
+  set_runnable(np);
   release(&np->lock);
 
   return pid;
@@ -442,37 +448,77 @@ kwait(uint64 addr)
 }
 
 // Per-CPU process scheduler.
-// Each CPU loops, setting c->proc to the process currently running,
-// then swtch to run that process.
-// Can never return.  PerformsDavies process selection based on scheduler type.
+// Each CPU calls scheduler() after setting itself up.
+// Scheduler never returns.  It loops, doing:
+//  - choose a process to run (RR, MLFQ or CFS, selected at compile time).
+//  - swtch to start running that process.
+//  - eventually that process transfers control
+//    via swtch back to the scheduler.
 void
 scheduler(void)
 {
+  struct proc *p;
   struct cpu *c = mycpu();
 
   c->proc = 0;
-  for(;;){
+  for (;;) {
+    // The most recent process to run may have had interrupts
+    // turned off; enable them to avoid a deadlock if all
+    // processes are waiting. Then turn them back off
+    // to avoid a possible race between an interrupt
+    // and wfi.
     intr_on();
+    intr_off();
 
-    // پشتیبانی از زمان‌بند CFS
-#ifdef SCHEDULER_CFS
-    cfs_scheduler();
-#elif defined(SCHEDULER_MLFQ)
-    mlfq_scheduler();
+#if defined(SCHEDULER_MLFQ) || defined(SCHEDULER_CFS)
+#if defined(SCHEDULER_MLFQ)
+    p = pick_mlfq();
 #else
-    // زمان‌بند پیش‌فرض Round-Robin
-    struct proc *p;
+    p = pick_cfs();
+#endif
+    if (p) {                      // pick_* returns with p->lock held
+      p->state = RUNNING;
+      p->wait_ticks = 0;          // its turn has come
+      p->quantum_ticks = 0;
+      c->proc = p;
+      swtch(&c->context, &p->context);
+
+      // Don't re-enable interrupts on release.
+      mycpu()->intena = 0;
+
+      // Process is done running for now.
+      c->proc = 0;
+      release(&p->lock);
+    } else {
+      // nothing to run; stop running on this core until an interrupt.
+      asm volatile("wfi");
+    }
+#else
     int found = 0;
-    for(p = proc; p < &proc[NPROC]; p++) {
+    for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
-      if(p->state == RUNNABLE) {
+      if (p->state == RUNNABLE) {
+        // Switch to chosen process.  It is the process's job
+        // to release its lock and then reacquire it
+        // before jumping back to us.
         p->state = RUNNING;
+        p->quantum_ticks = 0;
         c->proc = p;
         swtch(&c->context, &p->context);
+
+        // Don't re-enable interrupts on release.
+        mycpu()->intena = 0;
+
+        // Process is done running for now.
+        // It should have changed its p->state before coming back.
         c->proc = 0;
         found = 1;
       }
       release(&p->lock);
+    }
+    if (found == 0) {
+      // nothing to run; stop running on this core until an interrupt.
+      asm volatile("wfi");
     }
 #endif
   }
@@ -506,30 +552,45 @@ sched(void)
 }
 
 // Give up the CPU for one scheduling round.
-// Give up the CPU for one scheduling round.
 void
 yield(void)
 {
   struct proc *p = myproc();
   acquire(&p->lock);
-
-  // بررسی اتمام کوانتوم و تنزل صف (Demotion) در الگوریتم MLFQ
-#ifdef SCHEDULER_MLFQ
-  if(p && p->state == RUNNING) {
-    // فرض: کوانتوم صف اول ۵ تیک و صف‌های بعدی ۱۰ تیک است
-    int limit = (p->queue == 1) ? QUANTUM_RR : 10;
-    if(p->quantum_ticks >= limit) {
-      if(p->queue < 3) {
-        p->queue++; // تنزل به صف پایین‌تر (کاهش اولویت)
-      }
-      p->quantum_ticks = 0; // ریست تیک‌های مصرفی کوانتوم
-    }
-  }
-#endif
-
-  p->state = RUNNABLE;
+  set_runnable(p);
   sched();
   release(&p->lock);
+}
+
+// Called on every timer interrupt of every CPU (from usertrap/kerneltrap).
+// Counts the tick for the process running on this CPU and decides whether
+// it must give up the CPU, according to the scheduler chosen at compile time.
+void
+sched_timer(void)
+{
+  struct proc *p = myproc();
+  int do_yield = 0;
+
+  if (p == 0)
+    return;
+#if defined(SCHEDULER_CFS)
+  int total = cfs_total_weight();   // before taking p->lock (avoids deadlock)
+#endif
+  acquire(&p->lock);
+  if (p->state == RUNNING) {
+    p->quantum_ticks++;
+#if defined(SCHEDULER_MLFQ)
+    do_yield = mlfq_should_yield(p);
+#elif defined(SCHEDULER_CFS)
+    do_yield = cfs_should_yield(p, total);
+#else
+    if (p->quantum_ticks >= QUANTUM_RR)
+      do_yield = 1;
+#endif
+  }
+  release(&p->lock);
+  if (do_yield)
+    yield();
 }
 
 // A fork child's very first scheduling by scheduler()
@@ -612,7 +673,7 @@ wakeup(void *chan)
       // If this waiting process has gotten so far as to actually
       // go to sleep, also set it back to RUNNING.
       if (p->state == SLEEPING) {
-        p->state = RUNNABLE;
+        set_runnable(p);
       }
     }
     release(&p->lock);
@@ -636,7 +697,7 @@ kkill(int pid)
       p->killed = 1;
       if (p->state == SLEEPING) {
         // Wake process from sleep().
-        p->state = RUNNABLE;
+        set_runnable(p);
       }
       release(&p->lock);
       return 0;
@@ -723,6 +784,12 @@ procdump(void)
     else
       state = "???";
     printk("%d %s %s", p->pid, state, p->name);
+#if defined(SCHEDULER_MLFQ)
+    printk(" q=%d wait=%d burst=%d conf=%d",
+           p->queue, p->wait_ticks, p->burst, p->confidence);
+#elif defined(SCHEDULER_CFS)
+    printk(" nice=%d vrt=%d", p->nice, (int)(p->vruntime / VRT_SCALE));
+#endif
     printk("\n");
   }
 }
@@ -748,6 +815,12 @@ int do_getprocs(uint64 uaddr, int max)
     info.ppid = (p->parent) ? p->parent->pid : 0;
     info.state = p->state;
     info.sz = p->sz;
+    info.queue = p->queue;
+    info.wait_ticks = p->wait_ticks;
+    info.burst = p->burst;
+    info.confidence = p->confidence;
+    info.nice = p->nice;
+    info.vruntime = p->vruntime / VRT_SCALE;
     safestrcpy(info.name, p->name, sizeof(info.name));
 
     release(&p->lock);
@@ -762,5 +835,3 @@ int do_getprocs(uint64 uaddr, int max)
   }
   return n;
 }
-
-

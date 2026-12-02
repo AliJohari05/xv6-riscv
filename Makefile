@@ -158,6 +158,8 @@ UPROGS=\
 	$U/_sync\
 	$U/_ps\
 	$U/_psforktest\
+	$U/_rrtest\
+	$U/_mlfqtest\
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
