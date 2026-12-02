@@ -56,3 +56,42 @@ cfs_total_weight(void)
   }
   return sum;
 }
+
+// Choose the RUNNABLE process with the smallest vruntime (smaller pid on a tie).
+// Returns with its lock held, or 0 if nothing can run.
+struct proc *
+pick_cfs(void)
+{
+  struct proc *p;
+  int idx = -1, best_pid = 0, have_min = 0;
+  uint64 best = 0, minv = 0;
+
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state == RUNNABLE || p->state == RUNNING) {
+      if (!have_min || p->vruntime < minv) {
+        minv = p->vruntime;
+        have_min = 1;
+      }
+    }
+    if (p->state == RUNNABLE &&
+        (idx < 0 || p->vruntime < best ||
+         (p->vruntime == best && p->pid < best_pid))) {
+      idx = p - proc;
+      best = p->vruntime;
+      best_pid = p->pid;
+    }
+    release(&p->lock);
+  }
+  if (have_min && minv > cfs_min_vruntime)
+    cfs_min_vruntime = minv;      // never goes backwards
+
+  if (idx < 0)
+    return 0;
+  p = &proc[idx];
+  acquire(&p->lock);
+  if (p->state == RUNNABLE)
+    return p;
+  release(&p->lock);
+  return 0;
+}
