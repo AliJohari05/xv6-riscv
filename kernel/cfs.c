@@ -40,3 +40,75 @@ do_setnice(int pid, int nice)
   }
   return -1;
 }
+
+// Sum of the weights of all RUNNABLE and RUNNING processes.
+int
+cfs_total_weight(void)
+{
+  struct proc *q;
+  int sum = 0;
+
+  for (q = proc; q < &proc[NPROC]; q++) {
+    acquire(&q->lock);
+    if (q->state == RUNNABLE || q->state == RUNNING)
+      sum += q->weight;
+    release(&q->lock);
+  }
+  return sum;
+}
+
+// Choose the RUNNABLE process with the smallest vruntime (smaller pid on a tie).
+// Returns with its lock held, or 0 if nothing can run.
+struct proc *
+pick_cfs(void)
+{
+  struct proc *p;
+  int idx = -1, best_pid = 0, have_min = 0;
+  uint64 best = 0, minv = 0;
+
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->state == RUNNABLE || p->state == RUNNING) {
+      if (!have_min || p->vruntime < minv) {
+        minv = p->vruntime;
+        have_min = 1;
+      }
+    }
+    if (p->state == RUNNABLE &&
+        (idx < 0 || p->vruntime < best ||
+         (p->vruntime == best && p->pid < best_pid))) {
+      idx = p - proc;
+      best = p->vruntime;
+      best_pid = p->pid;
+    }
+    release(&p->lock);
+  }
+  if (have_min && minv > cfs_min_vruntime)
+    cfs_min_vruntime = minv;      // never goes backwards
+
+  if (idx < 0)
+    return 0;
+  p = &proc[idx];
+  acquire(&p->lock);
+  if (p->state == RUNNABLE)
+    return p;
+  release(&p->lock);
+  return 0;
+}
+// Called from sched_timer() with p->lock held, once per timer tick.
+// Charges one tick to vruntime and tells whether the time slice is over.
+//   vruntime += dt * 1024 / w            (scaled by VRT_SCALE)
+//   slice     = max(MIN_GRAN, L * w / total_weight)
+int
+cfs_should_yield(struct proc *p, int total)
+{
+  int slice;
+
+  if (total < p->weight)
+    total = p->weight;
+  p->vruntime += (uint64)NICE_0_WEIGHT * VRT_SCALE / p->weight;
+  slice = CFS_LATENCY * p->weight / total;
+  if (slice < CFS_MIN_GRAN)
+    slice = CFS_MIN_GRAN;
+  return p->quantum_ticks >= slice;
+}
