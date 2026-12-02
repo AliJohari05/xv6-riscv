@@ -128,3 +128,23 @@ sys_getprocs(void)
   return do_getprocs(uaddr, max);
 }
 
+uint64
+sys_setburst(void)
+{
+  int pid, burst, conf;
+
+  argint(0, &pid);
+  argint(1, &burst);
+  argint(2, &conf);
+  return do_setburst(pid, burst, conf);
+}
+
+uint64
+sys_setnice(void)
+{
+  int pid, nice;
+
+  argint(0, &pid);
+  argint(1, &nice);
+  return do_setnice(pid, nice);
+}

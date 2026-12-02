@@ -49,5 +49,9 @@ void printf(const char *, ...) __attribute__((format(printf, 1, 2)));
 // umalloc.c
 void *malloc(uint);
 void free(void *);
+
+
 int getprocs(struct pinfo*, int);
+int setburst(int, int, int);
+int setnice(int, int);
 
