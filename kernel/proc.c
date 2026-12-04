@@ -592,6 +592,7 @@ sched_timer(void)
   }
   release(&p->lock);
   if (do_yield)
+    printk("t=%d pid=%d ran=%d\n", (int)ticks, p->pid, p->quantum_ticks);
     yield();
 }
 
