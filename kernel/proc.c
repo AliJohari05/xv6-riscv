@@ -53,8 +53,9 @@ set_runnable(struct proc *p)
   p->wait_ticks = 0;
 #if defined(SCHEDULER_CFS)
   // a new or woken process must not start with a tiny vruntime
-  if (p->vruntime < cfs_min_vruntime)
-    p->vruntime = cfs_min_vruntime;
+  uint64 minv = cfs_get_min();
+  if (p->vruntime < minv)
+    p->vruntime = minv;
 #endif
 }
 
@@ -67,6 +68,7 @@ procinit(void)
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
   mlfq_init();
+  cfs_init();
   for (p = proc; p < &proc[NPROC]; p++) {
     initlock(&p->lock, "proc");
     p->state = UNUSED;

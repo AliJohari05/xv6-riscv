@@ -193,6 +193,8 @@ int             do_setnice(int, int);
 int             cfs_total_weight(void);
 int             cfs_should_yield(struct proc*, int);
 struct proc*    pick_cfs(void);
-extern uint64   cfs_min_vruntime;
+void            cfs_init(void);
+uint64          cfs_get_min(void);
+void            cfs_update_min(uint64);
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x) / sizeof((x)[0]))
