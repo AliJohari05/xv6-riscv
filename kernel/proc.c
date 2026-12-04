@@ -591,9 +591,10 @@ sched_timer(void)
 #endif
   }
   release(&p->lock);
-  if (do_yield)
+    if (do_yield) {
     printk("t=%d pid=%d ran=%d\n", (int)ticks, p->pid, p->quantum_ticks);
     yield();
+  }
 }
 
 // A fork child's very first scheduling by scheduler()
