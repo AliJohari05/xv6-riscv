@@ -9,8 +9,40 @@
 extern struct proc proc[];
 
 // Global lower bound of vruntime (like Linux' min_vruntime).
-// Updated by pick_cfs(), used by set_runnable() in proc.c.
-uint64 cfs_min_vruntime = 0;
+// Updated by pick_cfs(), read by set_runnable() in proc.c.
+// Always accessed through cfs_get_min()/cfs_update_min(): protected by
+// cfs_min_lock so that concurrent CPUs do not race on it.
+// Lock order: p->lock may be held when cfs_min_lock is taken (never the
+// opposite), and no other lock is taken while holding cfs_min_lock.
+static uint64 cfs_min_vruntime = 0;
+static struct spinlock cfs_min_lock;
+
+void
+cfs_init(void)
+{
+  initlock(&cfs_min_lock, "cfs_min");
+}
+
+uint64
+cfs_get_min(void)
+{
+  uint64 v;
+
+  acquire(&cfs_min_lock);
+  v = cfs_min_vruntime;
+  release(&cfs_min_lock);
+  return v;
+}
+
+// Raise the lower bound to v (it never goes backwards).
+void
+cfs_update_min(uint64 v)
+{
+  acquire(&cfs_min_lock);
+  if (v > cfs_min_vruntime)
+    cfs_min_vruntime = v;
+  release(&cfs_min_lock);
+}
 
 // Weights for nice -20 .. 19 (index = nice + 20).
 static const int prio_to_weight[40] = {
@@ -83,8 +115,8 @@ pick_cfs(void)
     }
     release(&p->lock);
   }
-  if (have_min && minv > cfs_min_vruntime)
-    cfs_min_vruntime = minv;      // never goes backwards
+    if (have_min)
+      cfs_update_min(minv);         // never goes backwards
 
   if (idx < 0)
     return 0;
